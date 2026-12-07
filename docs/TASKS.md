@@ -16,12 +16,15 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
   - **Verify**: Run `./gradlew projects` and confirm all 7 subprojects are listed with zero errors.
 
 - [ ] **Task 1.2: Setup Docker Compose Infrastructure (Postgres, Redis, RabbitMQ, Grafana Loki)**
-  - **Target Files**: `docker-compose.yml`, `infra/postgres/init-databases.sql`, `infra/loki/loki-config.yml`, `infra/loki/promtail-config.yml`, `.env.example`
+  - **Target Files**: `docker-compose.yml`, `infra/postgres/init-databases.sql`, `infra/loki/loki-config.yml`, `infra/loki/promtail-config.yml`, `infra/grafana/provisioning/datasources/loki.yml`, `infra/grafana/provisioning/dashboards/dashboards.yml`, `.env.example`
   - **Step-by-Step Requirements**:
     1. `init-databases.sql`: Write `CREATE DATABASE auth_db;`, `CREATE DATABASE product_db;`, `CREATE DATABASE order_db;`, `CREATE DATABASE payment_db;`.
-    2. `docker-compose.yml`: Define `postgres` (`:5432`), `redis` (`:6379`), `rabbitmq` (`:5672` & `:15672`), `loki` (`:3100`), `promtail`, and `grafana` (`:3000`). Add `healthcheck` (`/actuator/health`) for Spring Boot services when containerized.
-    3. `.env.example`: Document required env vars (`DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `CF_TURNSTILE_SECRET`, `MIDTRANS_SERVER_KEY`, `R2_ENDPOINT`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`).
-  - **Verify**: Run `docker compose up -d postgres redis rabbitmq` and check `docker compose ps` shows all healthy.
+    2. `docker-compose.yml`: Define `postgres` (`:5432`), `redis` (`:6379`), `rabbitmq` (`:5672` & `:15672`), `loki` (`:3100`), `promtail` (mount `/var/run/docker.sock`), and `grafana` (`:3000`, mount `./infra/grafana/provisioning`). Add `healthcheck` (`/actuator/health`) for Spring Boot services when containerized.
+    3. `loki-config.yml`: Configure schema `v13` (`tsdb` store) with `allow_structured_metadata: true`.
+    4. `promtail-config.yml`: Configure `docker_sd_configs` to scrape container logs and add a `json` pipeline stage to parse Spring Boot `logstash` fields (`level`, `logger_name`, `traceId`, `spanId`, `userId`).
+    5. `infra/grafana/provisioning/datasources/loki.yml`: Auto-provision Loki datasource (`http://loki:3100`) as default.
+    6. `.env.example`: Document required env vars (`DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `CF_TURNSTILE_SECRET`, `MIDTRANS_SERVER_KEY`, `R2_ENDPOINT`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`).
+  - **Verify**: Run `docker compose up -d postgres redis rabbitmq loki promtail grafana` and check `docker compose ps` shows all healthy, plus Grafana (`http://localhost:3000`) shows the Loki datasource pre-configured.
 
 - [ ] **Task 1.3: Build Shared Library (`common-lib`)**
   - **Target Files**: `common-lib/build.gradle`, `ApiResponse.java`, `ApiError.java`, `PageResponse.java`, `BusinessException.java`, `GlobalExceptionHandler.java`, `JwtConstants.java`, `PaymentResultEvent.java`
@@ -142,7 +145,13 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
   - **Verify**: Confirm `docker compose logs` outputs valid JSON with `traceId` and `spanId`.
 
 - [ ] **Task 5.2: Grafana + Loki Log Dashboard**
-  - **Step-by-Step Requirements**: Add Loki datasource (`http://loki:3100`) in Grafana and query `{traceId="..."}` across all services.
+  - **Target Files**: `infra/grafana/provisioning/dashboards/microservices-logs.json` *(optional pre-built dashboard)*
+  - **Step-by-Step Requirements**:
+    1. Open Grafana (`http://localhost:3000`) → **Explore** → select pre-provisioned **Loki** datasource.
+    2. Verify log streams per service: `{compose_project="ecommerce-microservices", container=~".*-service.*"}`.
+    3. Trace a single request across services using JSON log parsing: `{compose_project="ecommerce-microservices"} | json | traceId="<traceId>"`.
+    4. Filter error logs across all services: `{compose_project="ecommerce-microservices"} | json | level="ERROR"`.
+  - **Verify**: Trigger `POST /api/v1/orders/checkout`, copy `traceId` from the JSON response, run the LogQL `traceId` query in Grafana Explore, and confirm logs from `api-gateway`, `order-checkout-service`, `product-inventory-service`, and `payment-service` appear in sequence.
 
 - [ ] **Task 5.3: Cloudflare Tunnel (`cloudflared`)**
   - **Step-by-Step Requirements**: Run `cloudflared tunnel --url http://localhost:8080` and test HTTPS access from Postman/mobile.
