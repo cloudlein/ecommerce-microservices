@@ -1,0 +1,151 @@
+# Implementation Task Checklist (Phase 1 – Phase 5)
+
+Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the exact files to create, step-by-step requirements, and how to verify it works before moving on.
+
+---
+
+## Phase 1: Monorepo, Infrastructure, Registry & Gateway
+
+- [ ] **Task 1.1: Initialize Gradle Multi-Project Root (Groovy DSL)**
+  - **Target Files**: `settings.gradle`, `build.gradle`, `gradle/libs.versions.toml`, `gradlew`
+  - **Step-by-Step Requirements**:
+    1. Run `gradle init --type basic --dsl groovy` (or generate wrapper with Java 21).
+    2. In `settings.gradle`, set `rootProject.name = 'ecommerce-microservices'` and `include(...)` all 7 modules.
+    3. In `gradle/libs.versions.toml`, centralize versions: `springBoot = "3.4.2"`, `springCloud = "2024.0.0"`, `jjwt = "0.12.6"`, `totp = "1.7.1"`, `awsSdkS3 = "2.29.51"`.
+    4. In root `build.gradle`, configure `subprojects` with Java 21 toolchain, UTF-8 encoding, and Spring Boot + Spring Cloud BOMs.
+  - **Verify**: Run `./gradlew projects` and confirm all 7 subprojects are listed with zero errors.
+
+- [ ] **Task 1.2: Setup Docker Compose Infrastructure (Postgres, Redis, RabbitMQ, Grafana Loki)**
+  - **Target Files**: `docker-compose.yml`, `infra/postgres/init-databases.sql`, `infra/loki/loki-config.yml`, `infra/loki/promtail-config.yml`, `.env.example`
+  - **Step-by-Step Requirements**:
+    1. `init-databases.sql`: Write `CREATE DATABASE auth_db;`, `CREATE DATABASE product_db;`, `CREATE DATABASE order_db;`, `CREATE DATABASE payment_db;`.
+    2. `docker-compose.yml`: Define `postgres` (`:5432`), `redis` (`:6379`), `rabbitmq` (`:5672` & `:15672`), `loki` (`:3100`), `promtail`, and `grafana` (`:3000`). Add `healthcheck` (`/actuator/health`) for Spring Boot services when containerized.
+    3. `.env.example`: Document required env vars (`DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `CF_TURNSTILE_SECRET`, `MIDTRANS_SERVER_KEY`, `R2_ENDPOINT`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`).
+  - **Verify**: Run `docker compose up -d postgres redis rabbitmq` and check `docker compose ps` shows all healthy.
+
+- [ ] **Task 1.3: Build Shared Library (`common-lib`)**
+  - **Target Files**: `common-lib/build.gradle`, `ApiResponse.java`, `ApiError.java`, `PageResponse.java`, `BusinessException.java`, `GlobalExceptionHandler.java`, `JwtConstants.java`, `PaymentResultEvent.java`
+  - **Step-by-Step Requirements**:
+    1. Use `id 'java-library'` in `common-lib/build.gradle` (do **not** apply `org.springframework.boot` plugin).
+    2. Create `ApiResponse<T>` record and RFC 9457 `ProblemDetail` error handling in `@RestControllerAdvice GlobalExceptionHandler`.
+    3. Create `BusinessException extends RuntimeException` holding `HttpStatus status` and `String errorCode`.
+    4. Create `public record PaymentResultEvent(String orderNumber, String status, String externalTxId, Instant paidAt)` for RabbitMQ messaging.
+  - **Verify**: Run `./gradlew :common-lib:build`.
+
+- [ ] **Task 1.4: Setup Service Discovery (`service-registry`) & API Gateway (`api-gateway`)**
+  - **Target Files**: `service-registry/build.gradle`, `ServiceRegistryApplication.java`, `api-gateway/build.gradle`, `ApiGatewayApplication.java`, `application.yml`
+  - **Step-by-Step Requirements**:
+    1. In `service-registry`: Add `spring-cloud-starter-netflix-eureka-server`, annotate main class with `@EnableEurekaServer`, set `server.port: 8761`.
+    2. In `api-gateway`: Add `spring-cloud-starter-gateway`, `spring-cloud-starter-netflix-eureka-client`, `spring-boot-starter-data-redis-reactive`.
+    3. Configure gateway routes using `lb://<service-name>` and Redis `RequestRateLimiter`.
+  - **Verify**: Start `service-registry` and `api-gateway` and confirm `API-GATEWAY` appears at `http://localhost:8761`.
+
+---
+
+## Phase 2: Auth, Role, JWT, TOTP & Cloudflare Turnstile (`auth-user-service`)
+
+- [ ] **Task 2.1: Flyway Migration, Entities & Repositories**
+  - **Target Files**: `auth-user-service/src/main/resources/db/migration/V1__init_auth.sql`, `UserEntity.java`, `RoleEntity.java`, `UserRepository.java`, `RoleRepository.java`
+  - **Step-by-Step Requirements**:
+    1. Copy `V1__init_auth.sql` from `DATABASE_DESIGN.md` (refresh tokens live in Redis, not Postgres).
+    2. Map `UserEntity` (`@ManyToMany` with `RoleEntity` via `user_roles` join table).
+  - **Verify**: Run `./gradlew :auth-user-service:bootRun` and confirm Flyway creates `roles`, `users`, `user_roles` in `auth_db`.
+
+- [ ] **Task 2.2: Cloudflare Turnstile Verification**
+  - **Target Files**: `TurnstileProperties.java`, `TurnstileClientConfig.java`, `TurnstileService.java`, `TurnstileServiceImpl.java`
+  - **Step-by-Step Requirements**:
+    1. Implement `validateOrThrow(String token, String remoteIp)` using Spring `RestClient` POSTing to `https://challenges.cloudflare.com/turnstile/v0/siteverify`.
+    2. If `success == false`, throw `BusinessException(HttpStatus.BAD_REQUEST, "Invalid CAPTCHA token")`.
+  - **Verify**: Unit test `TurnstileServiceImpl` with `MockRestServiceServer`.
+
+- [ ] **Task 2.3: JWT Service & Redis Refresh/Blacklist Store**
+  - **Target Files**: `JwtService.java`, `JwtServiceImpl.java`, `RedisTokenService.java`
+  - **Step-by-Step Requirements**:
+    1. `JwtService`: Issue Access (`type: "ACCESS"`, 15 min) and `MFA_TEMP` (`type: "MFA_TEMP"`, 5 min) tokens.
+    2. `RedisTokenService`: Store `refresh_token:{tokenHash}` (TTL 7 days) and `jwt_blacklist:{jti}` (remaining TTL on logout).
+  - **Verify**: Unit test token generation, claim parsing, and `MFA_TEMP` claim check.
+
+- [ ] **Task 2.4: TOTP 2FA Engine, Auth & User Management Endpoints**
+  - **Target Files**: `TotpService.java`, `TotpServiceImpl.java`, `AuthService.java`, `AuthServiceImpl.java`, `AuthController.java`, `UserController.java`, DTO records
+  - **Step-by-Step Requirements**:
+    1. `TotpService` (`dev.samstevens.totp`): `generateSecret()`, `generateQrDataUri()`, `verifyCode()`.
+    2. `AuthController`: `/register`, `/login`, `/totp/verify`, `/totp/setup`, `/totp/enable`, `/totp/disable`, `/logout`, `/refresh`.
+    3. `UserController`: `GET /api/v1/users/me`, `GET /api/v1/users` (`ROLE_ADMIN`), `PATCH /api/v1/users/{id}/roles` (`ROLE_ADMIN`).
+  - **Verify**: Test full flow in Postman via `http://localhost:8080/api/v1/auth/...` using Google Authenticator.
+
+- [ ] **Task 2.5: Gateway JWT Authentication Filter**
+  - **Target Files**: `api-gateway/.../JwtAuthGatewayFilter.java`, `GatewaySecurityConfig.java`
+  - **Step-by-Step Requirements**:
+    1. Whitelist public paths (`/api/v1/auth/register`, `/login`, `/refresh`, `/totp/verify`, `GET /api/v1/products/**`, `GET /api/v1/categories/**`, `POST /api/v1/payments/webhook`).
+    2. Validate JWT signature, reject `MFA_TEMP` tokens, check `jwt_blacklist:{jti}` in Redis, inject `X-User-Id` and `X-User-Roles` headers, and block `/internal/**` (`403`).
+  - **Verify**: Call `GET /api/v1/users/me` without token → `401`; with valid token → `200`; after logout → `401`.
+
+---
+
+## Phase 3: Product, Stock & Image Upload (`product-inventory-service`)
+
+- [ ] **Task 3.1: Flyway Migration, Entities & Repositories**
+  - **Target Files**: `V1__init_product.sql`, `CategoryEntity.java`, `ProductEntity.java`, `StockMovementEntity.java`, Repositories
+  - **Step-by-Step Requirements**: Copy `V1__init_product.sql` and annotate `ProductEntity.version` with `@Version`.
+  - **Verify**: Run `./gradlew :product-inventory-service:bootRun` and verify tables in `product_db`.
+
+- [ ] **Task 3.2: Product & Category CRUD + Redis Caching**
+  - **Target Files**: `CategoryController.java`, `ProductController.java`, `ProductServiceImpl.java`
+  - **Step-by-Step Requirements**: Paginated `GET /api/v1/products`, `@Cacheable` on product detail, `@CacheEvict` on update/delete, `ROLE_ADMIN` guard on write endpoints.
+  - **Verify**: Fetch `GET /api/v1/products/{id}` twice and observe SQL query only runs once.
+
+- [ ] **Task 3.3: Product Image Upload (Cloudflare R2 / S3)**
+  - **Target Files**: `R2StorageProperties.java`, `S3Config.java`, `ImageStorageService.java`, `ProductController.uploadImage(...)`
+  - **Step-by-Step Requirements**: Configure AWS S3 SDK pointing to Cloudflare R2; validate MIME type (`jpeg/png/webp`) and max 2 MB; upload under `products/{productId}/{uuid}.{ext}` and update `image_url` + `image_key`.
+  - **Verify**: Upload an image via Postman `form-data` on `POST /api/v1/products/{id}/image`.
+
+- [ ] **Task 3.4: Internal Stock Reserve & Release (`@Version` Optimistic Locking)**
+  - **Target Files**: `InternalInventoryController.java`, `InventoryServiceImpl.java`
+  - **Step-by-Step Requirements**: Deduct stock inside `@Transactional` (sorted by `productId`), retry up to 3 times on `OptimisticLockingFailureException`, record `stock_movements`, return `409 Conflict` when insufficient.
+  - **Verify**: Concurrent JUnit test (10 threads reserving 1 item when stock = 5 → 5 succeed, 5 return `409`).
+
+---
+
+## Phase 4: Checkout, Midtrans Payment & RabbitMQ Saga (`order-checkout-service` & `payment-service`)
+
+- [ ] **Task 4.1: Flyway Migrations & Entities**
+  - **Target Files**: `V1__init_order.sql`, `V1__init_payment.sql`, `OrderEntity.java`, `OrderItemEntity.java`, `PaymentEntity.java`
+  - **Verify**: Boot both services and verify `orders`, `order_items`, and `payments` tables.
+
+- [ ] **Task 4.2: OpenFeign Clients & Resilience4j (`order-checkout-service`)**
+  - **Target Files**: `InventoryClient.java`, `PaymentClient.java`, `application.yml`
+  - **Step-by-Step Requirements**: `@EnableFeignClients`, `feign-micrometer` for `traceId` propagation, and Resilience4j timeouts/circuit breaker.
+  - **Verify**: Confirm `traceId` propagates from `order-checkout-service` to `product-inventory-service`.
+
+- [ ] **Task 4.3: Idempotent Checkout Flow**
+  - **Target Files**: `OrderController.java`, `OrderServiceImpl.java`
+  - **Step-by-Step Requirements**: Enforce `X-Idempotency-Key`, reserve stock via `InventoryClient`, create payment via `PaymentClient`, compensate by calling `InventoryClient.release(...)` if payment creation fails.
+  - **Verify**: Call checkout twice with the same `X-Idempotency-Key` → only 1 order created.
+
+- [ ] **Task 4.4: Midtrans Snap Integration & Idempotent Webhook (`payment-service`)**
+  - **Target Files**: `MidtransProperties.java`, `MidtransClient.java`, `PaymentServiceImpl.java`, `PaymentController.java`, `RabbitMqConfig.java`
+  - **Step-by-Step Requirements**: Call Midtrans Snap API, verify SHA-512 `signature_key` on webhook, enforce idempotency, publish `PaymentResultEvent` to RabbitMQ.
+  - **Verify**: Simulate Midtrans webhook POST and confirm event arrives in RabbitMQ.
+
+- [ ] **Task 4.5: RabbitMQ Event Consumers & Stale Order Expiration**
+  - **Target Files**: `OrderPaymentListener.java`, `InventoryPaymentListener.java`, `OrderExpirationJob.java`
+  - **Step-by-Step Requirements**: Update Order status (`PAID` / `CANCELLED`), release stock on `FAILED` / `EXPIRED`, and add `@Scheduled` cleanup for stale `PENDING_PAYMENT` orders.
+  - **Verify**: Trigger `FAILED` webhook → order becomes `CANCELLED` and `stock_qty` is restored.
+
+---
+
+## Phase 5: Logging, Tracing, Swagger UI, Cloudflare Tunnel & Native Experiment
+
+- [ ] **Task 5.1: Structured JSON Logging, Micrometer Tracing & Swagger UI**
+  - **Target Files**: `application.yml` across all 6 services
+  - **Step-by-Step Requirements**: Enable `logging.structured.format.console: logstash`, `management.tracing.sampling.probability: 1.0`, `MdcUserFilter`, SLF4J Fluent API (`addKeyValue`), and optional `springdoc-openapi-starter-webflux-ui` on `api-gateway`.
+  - **Verify**: Confirm `docker compose logs` outputs valid JSON with `traceId` and `spanId`.
+
+- [ ] **Task 5.2: Grafana + Loki Log Dashboard**
+  - **Step-by-Step Requirements**: Add Loki datasource (`http://loki:3100`) in Grafana and query `{traceId="..."}` across all services.
+
+- [ ] **Task 5.3: Cloudflare Tunnel (`cloudflared`)**
+  - **Step-by-Step Requirements**: Run `cloudflared tunnel --url http://localhost:8080` and test HTTPS access from Postman/mobile.
+
+- [ ] **Task 5.4: (Optional Experiment) GraalVM Native Image**
+  - **Step-by-Step Requirements**: Add `org.graalvm.buildtools.native` selectively to `product-inventory-service` or `api-gateway` and run `./gradlew :product-inventory-service:bootBuildImage -Pbp.native=true`.

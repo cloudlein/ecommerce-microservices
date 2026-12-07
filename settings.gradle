@@ -1,0 +1,11 @@
+rootProject.name = 'ecommerce-microservices'
+
+include(
+    'common-lib',
+    'service-registry',
+    'api-gateway',
+    'auth-user-service',
+    'product-inventory-service',
+    'order-checkout-service',
+    'payment-service'
+)
