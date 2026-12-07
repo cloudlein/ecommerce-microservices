@@ -6,25 +6,25 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
 
 ## Phase 1: Monorepo, Infrastructure, Registry & Gateway
 
-- [ ] **Task 1.1: Initialize Gradle Multi-Project Root (Groovy DSL)**
-  - **Target Files**: `settings.gradle`, `build.gradle`, `gradle/libs.versions.toml`, `gradlew`
+- [x] **Task 1.1: Initialize Gradle Multi-Project Root (Groovy DSL)**
+  - **Target Files**: `settings.gradle`, `build.gradle`, `gradle.properties`, `gradlew`, module `build.gradle` files
   - **Step-by-Step Requirements**:
-    1. Run `gradle init --type basic --dsl groovy` (or generate wrapper with Java 21).
-    2. In `settings.gradle`, set `rootProject.name = 'ecommerce-microservices'` and `include(...)` all 7 modules.
-    3. In `gradle/libs.versions.toml`, centralize versions: `springBoot = "3.4.2"`, `springCloud = "2024.0.0"`, `jjwt = "0.12.6"`, `totp = "1.7.1"`, `awsSdkS3 = "2.29.51"`.
-    4. In root `build.gradle`, configure `subprojects` with Java 21 toolchain, UTF-8 encoding, and Spring Boot + Spring Cloud BOMs.
+    1. Initialize Gradle wrapper (Gradle 9.9.3) with Java 21 toolchain.
+    2. In `settings.gradle`, set `rootProject.name = 'ecommerce-microservices'` and `include(...)` all 7 modules (`common-lib`, `service-registry`, `api-gateway`, `auth-user-service`, `product-inventory-service`, `order-checkout-service`, `payment-service`).
+    3. In root `build.gradle`, configure `subprojects` with Java 21 toolchain, Spring Boot (`4.2.0`) + Spring Cloud (`2026.0.0`) BOMs, and JUnit Platform; configure `gradle.properties` for parallel/cached builds.
+    4. Configure module `build.gradle` dependencies (`jjwt` `0.13.0`, `java-otp` `1.0.0`, `QRGen` `3.0.1`, `awsSdkS3` `2.60.0`, `mapstruct` `1.6.3`, `feign-micrometer` `13.19`).
   - **Verify**: Run `./gradlew projects` and confirm all 7 subprojects are listed with zero errors.
 
-- [ ] **Task 1.2: Setup Docker Compose Infrastructure (Postgres, Redis, RabbitMQ, Grafana Loki)**
-  - **Target Files**: `docker-compose.yml`, `infra/postgres/init-databases.sql`, `infra/loki/loki-config.yml`, `infra/loki/promtail-config.yml`, `infra/grafana/provisioning/datasources/loki.yml`, `infra/grafana/provisioning/dashboards/dashboards.yml`, `.env.example`
+- [x] **Task 1.2: Setup Docker Compose Infrastructure (Postgres, Redis, RabbitMQ, Grafana Loki)**
+  - **Target Files**: `docker-compose.yaml`, `infra/postgres/init-databases.sql`, `infra/loki/loki-config.yaml`, `infra/loki/promtail-config.yaml`, `infra/grafana/provisioning/datasources/loki.yaml`, `infra/grafana/provisioning/dashboards/dashboards.yaml`, `env.example`
   - **Step-by-Step Requirements**:
-    1. `init-databases.sql`: Write `CREATE DATABASE auth_db;`, `CREATE DATABASE product_db;`, `CREATE DATABASE order_db;`, `CREATE DATABASE payment_db;`.
-    2. `docker-compose.yml`: Define `postgres` (`:5432`), `redis` (`:6379`), `rabbitmq` (`:5672` & `:15672`), `loki` (`:3100`), `promtail` (mount `/var/run/docker.sock`), and `grafana` (`:3000`, mount `./infra/grafana/provisioning`). Add `healthcheck` (`/actuator/health`) for Spring Boot services when containerized.
-    3. `loki-config.yml`: Configure schema `v13` (`tsdb` store) with `allow_structured_metadata: true`.
-    4. `promtail-config.yml`: Configure `docker_sd_configs` to scrape container logs and add a `json` pipeline stage to parse Spring Boot `logstash` fields (`level`, `logger_name`, `traceId`, `spanId`, `userId`).
-    5. `infra/grafana/provisioning/datasources/loki.yml`: Auto-provision Loki datasource (`http://loki:3100`) as default.
-    6. `.env.example`: Document required env vars (`DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `CF_TURNSTILE_SECRET`, `MIDTRANS_SERVER_KEY`, `R2_ENDPOINT`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`).
-  - **Verify**: Run `docker compose up -d postgres redis rabbitmq loki promtail grafana` and check `docker compose ps` shows all healthy, plus Grafana (`http://localhost:3000`) shows the Loki datasource pre-configured.
+    1. `infra/postgres/init-databases.sql`: `CREATE DATABASE auth_db;`, `CREATE DATABASE product_db;`, `CREATE DATABASE order_db;`, `CREATE DATABASE payment_db;`.
+    2. `docker-compose.yaml`: Defined `postgres` (`postgres:17-alpine`, `:5432`, mounts `init-databases.sql`), `redis` (`:6379`), `rabbitmq` (`:5672` & `:15672`), `loki` (`:3100`), `promtail` (mounts `/var/run/docker.sock`), and `grafana` (`:3000`, mounts `./infra/grafana/provisioning`), with `healthcheck` on `postgres`/`redis`/`rabbitmq` and a `/actuator/health` `healthcheck` template for Spring Boot services when containerized.
+    3. `infra/loki/loki-config.yaml`: Configured schema `v13` (`tsdb` store) with `allow_structured_metadata: true`.
+    4. `infra/loki/promtail-config.yaml`: Configured `docker_sd_configs` to scrape container logs and `json` pipeline stage to parse Spring Boot `logstash` fields (`level`, `logger_name`, `traceId`, `spanId`, `userId`).
+    5. `infra/grafana/provisioning/datasources/loki.yaml` & `dashboards/dashboards.yaml`: Auto-provisioned Loki datasource (`http://loki:3100`) as default and dashboard file provider.
+    6. `env.example`: Documented required env vars (`DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `CF_TURNSTILE_SECRET`, `MIDTRANS_SERVER_KEY`, `R2_ENDPOINT`, `R2_ACCESS_KEY`, `R2_SECRET_KEY`).
+  - **Verify**: Run `docker compose up -d postgres redis rabbitmq loki promtail grafana` and check `docker compose ps` shows all healthy/up, plus Grafana (`http://localhost:3000`) shows the Loki datasource pre-configured.
 
 - [ ] **Task 1.3: Build Shared Library (`common-lib`)**
   - **Target Files**: `common-lib/build.gradle`, `ApiResponse.java`, `ApiError.java`, `PageResponse.java`, `BusinessException.java`, `GlobalExceptionHandler.java`, `JwtConstants.java`, `PaymentResultEvent.java`
@@ -36,11 +36,11 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
   - **Verify**: Run `./gradlew :common-lib:build`.
 
 - [ ] **Task 1.4: Setup Service Discovery (`service-registry`) & API Gateway (`api-gateway`)**
-  - **Target Files**: `service-registry/build.gradle`, `ServiceRegistryApplication.java`, `api-gateway/build.gradle`, `ApiGatewayApplication.java`, `application.yml`
+  - **Target Files**: `service-registry/build.gradle`, `ServiceRegistryApplication.java`, `service-registry/src/main/resources/application.yaml`, `api-gateway/build.gradle`, `ApiGatewayApplication.java`, `api-gateway/src/main/resources/application.yaml`
   - **Step-by-Step Requirements**:
-    1. In `service-registry`: Add `spring-cloud-starter-netflix-eureka-server`, annotate main class with `@EnableEurekaServer`, set `server.port: 8761`.
-    2. In `api-gateway`: Add `spring-cloud-starter-gateway`, `spring-cloud-starter-netflix-eureka-client`, `spring-boot-starter-data-redis-reactive`.
-    3. Configure gateway routes using `lb://<service-name>` and Redis `RequestRateLimiter`.
+    1. In `service-registry`: `spring-cloud-starter-netflix-eureka-server` is configured; annotate `ServiceRegistryApplication` with `@EnableEurekaServer` and set `server.port: 8761` in `application.yaml`.
+    2. In `api-gateway`: `spring-cloud-starter-gateway-server-webflux`, `spring-cloud-starter-netflix-eureka-client`, and `spring-boot-starter-data-redis-reactive` are configured.
+    3. Configure gateway routes using `lb://<service-name>` and Redis `RequestRateLimiter` in `api-gateway/src/main/resources/application.yaml`.
   - **Verify**: Start `service-registry` and `api-gateway` and confirm `API-GATEWAY` appears at `http://localhost:8761`.
 
 ---
@@ -71,7 +71,7 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
 - [ ] **Task 2.4: TOTP 2FA Engine, Auth & User Management Endpoints**
   - **Target Files**: `TotpService.java`, `TotpServiceImpl.java`, `AuthService.java`, `AuthServiceImpl.java`, `AuthController.java`, `UserController.java`, DTO records
   - **Step-by-Step Requirements**:
-    1. `TotpService` (`dev.samstevens.totp`): `generateSecret()`, `generateQrDataUri()`, `verifyCode()`.
+    1. `TotpService` (`com.eatthepath:java-otp` + `QRGen`): `generateSecret()`, `generateQrDataUri()`, `verifyCode()`.
     2. `AuthController`: `/register`, `/login`, `/totp/verify`, `/totp/setup`, `/totp/enable`, `/totp/disable`, `/logout`, `/refresh`.
     3. `UserController`: `GET /api/v1/users/me`, `GET /api/v1/users` (`ROLE_ADMIN`), `PATCH /api/v1/users/{id}/roles` (`ROLE_ADMIN`).
   - **Verify**: Test full flow in Postman via `http://localhost:8080/api/v1/auth/...` using Google Authenticator.
@@ -116,7 +116,7 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
   - **Verify**: Boot both services and verify `orders`, `order_items`, and `payments` tables.
 
 - [ ] **Task 4.2: OpenFeign Clients & Resilience4j (`order-checkout-service`)**
-  - **Target Files**: `InventoryClient.java`, `PaymentClient.java`, `application.yml`
+  - **Target Files**: `InventoryClient.java`, `PaymentClient.java`, `order-checkout-service/src/main/resources/application.yaml`
   - **Step-by-Step Requirements**: `@EnableFeignClients`, `feign-micrometer` for `traceId` propagation, and Resilience4j timeouts/circuit breaker.
   - **Verify**: Confirm `traceId` propagates from `order-checkout-service` to `product-inventory-service`.
 
@@ -140,7 +140,7 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
 ## Phase 5: Logging, Tracing, Swagger UI, Cloudflare Tunnel & Native Experiment
 
 - [ ] **Task 5.1: Structured JSON Logging, Micrometer Tracing & Swagger UI**
-  - **Target Files**: `application.yml` across all 6 services
+  - **Target Files**: `application.yaml` across all 6 services
   - **Step-by-Step Requirements**: Enable `logging.structured.format.console: logstash`, `management.tracing.sampling.probability: 1.0`, `MdcUserFilter`, SLF4J Fluent API (`addKeyValue`), and optional `springdoc-openapi-starter-webflux-ui` on `api-gateway`.
   - **Verify**: Confirm `docker compose logs` outputs valid JSON with `traceId` and `spanId`.
 
@@ -157,4 +157,4 @@ Follow these tasks **in order from Phase 1 to Phase 5**. Each task includes the 
   - **Step-by-Step Requirements**: Run `cloudflared tunnel --url http://localhost:8080` and test HTTPS access from Postman/mobile.
 
 - [ ] **Task 5.4: (Optional Experiment) GraalVM Native Image**
-  - **Step-by-Step Requirements**: Add `org.graalvm.buildtools.native` selectively to `product-inventory-service` or `api-gateway` and run `./gradlew :product-inventory-service:bootBuildImage -Pbp.native=true`.
+  - **Step-by-Step Requirements**: `org.graalvm.buildtools.native` (`1.1.18`) is already configured in `product-inventory-service/build.gradle`; run `./gradlew :product-inventory-service:bootBuildImage -Pbp.native=true` (or add selectively to `api-gateway` as well) to build and verify a native image.
