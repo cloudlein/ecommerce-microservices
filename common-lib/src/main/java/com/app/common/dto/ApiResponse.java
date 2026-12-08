@@ -1,4 +1,12 @@
 package com.app.common.dto;
 
-public record ApiResponse<T> {
+import java.time.Instant;
+
+public record ApiResponse<T>(
+        boolean success,
+        String message,
+        T data,
+        Object meta,
+        Instant timestamp
+) {
 }
