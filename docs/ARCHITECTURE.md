@@ -19,11 +19,10 @@ flowchart LR
     Pay -.-> Eureka
     GW -.-> Eureka
 
-    Order -- "OpenFeign (Reserve Stock)" --> Prod
-    Order -- "OpenFeign (Create Snap Tx)" --> Pay
-    Pay -- "Event: PaymentPaid / Failed" --> RMQ["RabbitMQ"]
-    RMQ -- "Consume Event" --> Order
-    RMQ -- "Consume Event" --> Prod
+    Order -- "OpenFeign + X-Internal-Token (Reserve / Release)" --> Prod
+    Order -- "OpenFeign + X-Internal-Token (Create / Cancel Tx)" --> Pay
+    Pay -- "Event: PaymentResultEvent (Outbox Relay)" --> RMQ["RabbitMQ"]
+    RMQ -- "Consume Event (Update Order / Release Stock)" --> Order
 
     Auth --> DB1[("PostgreSQL: auth_db")]
     Auth --> Redis[("Redis: Blacklist / Refresh / Rate Limit")]
@@ -43,28 +42,32 @@ ecommerce-microservices/
 ├── build.gradle                                         # Global config (Java 21, Spring Boot & Cloud BOM)
 ├── gradle.properties                                    # Parallel build & caching flags
 ├── gradle/
-│   ├── libs.versions.toml                               # Version Catalog (centralized dependency versions)
 │   └── wrapper/                                         # gradle-wrapper.jar & properties
-├── gradlew / gradlew.bat                                # Gradle Wrapper
-├── docker-compose.yml                                   # Postgres, Redis, RabbitMQ, Loki, Promtail, Grafana, + services
-├── .env.example                                         # JWT secret, CF keys, Midtrans keys, R2 keys, DB creds
+├── gradlew / gradlew.bat                                # Gradle Wrapper (9.9.3)
+├── docker-compose.yaml                                  # Postgres, Redis, RabbitMQ, Loki, Promtail, Grafana
+├── env.example                                          # Template for .env (JWT, internal token, TOTP key, CF, Midtrans, R2)
+├── logs/                                                # Host bootRun JSON logs (shipped by Promtail to Loki)
 ├── README.md                                            # Project overview & quick start
 ├── docs/                                                # Detailed documentation
 ├── infra/
 │   ├── postgres/
 │   │   └── init-databases.sql                           # Creates 4 empty DBs only (tables managed by Flyway per service)
 │   └── loki/
-│       ├── loki-config.yml                              # Loki storage & retention config
-│       └── promtail-config.yml                          # Scrapes Docker container JSON logs into Loki
+│       ├── loki-config.yaml                             # Loki storage & retention config
+│       └── promtail-config.yaml                         # Scrapes ./logs/*.log JSON logs into Loki
 │
 ├── common-lib/                                          # Shared library (java-library plugin, NOT a runnable app)
 │   ├── build.gradle
-│   └── src/main/java/com/app/common/
-│       ├── dto/                                         # ApiResponse.java, ApiError.java, PageResponse.java
-│       ├── event/                                       # PaymentResultEvent.java
-│       ├── exception/                                   # BusinessException.java, GlobalExceptionHandler.java
-│       ├── logging/                                     # MdcUserFilter.java (reads X-User-Id into MDC)
-│       └── security/                                    # JwtConstants.java, UserContextHeader.java
+│   └── src/main/
+│       ├── java/com/app/common/
+│       │   ├── config/                                  # CommonWebAutoConfiguration.java (@ConditionalOnWebApplication SERVLET)
+│       │   ├── dto/                                     # ApiResponse.java, ApiError.java, PageResponse.java
+│       │   ├── event/                                   # PaymentResultEvent.java
+│       │   ├── exception/                               # BusinessException.java
+│       │   ├── security/                                # JwtConstants.java
+│       │   └── web/                                     # GlobalExceptionHandler, CurrentUser, MdcUserFilter, InternalTokenFilter
+│       └── resources/META-INF/spring/
+│           └── org.springframework.boot.autoconfigure.AutoConfiguration.imports
 │
 ├── service-registry/                                    # Netflix Eureka Server (:8761)
 │   ├── build.gradle
@@ -117,59 +120,57 @@ ecommerce-microservices/
 │       ├── main/
 │       │   ├── java/com/app/product/
 │       │   │   ├── ProductInventoryApplication.java
-│       │   │   ├── config/                              # S3Config.java (Cloudflare R2), RedisCacheConfig.java, RabbitMqConfig.java
+│       │   │   ├── config/                              # S3Config.java (Cloudflare R2), RedisCacheConfig.java, R2StorageProperties.java
 │       │   │   ├── controller/                          # CategoryController.java, ProductController.java, InternalInventoryController.java
 │       │   │   ├── dto/                                 # ProductRequest, ProductResponse, ReserveStockRequest, StockAdjustRequest
 │       │   │   ├── entity/                              # CategoryEntity.java, ProductEntity.java (@Version), StockMovementEntity.java
-│       │   │   ├── messaging/                           # InventoryPaymentListener.java (RabbitMQ consumer)
 │       │   │   ├── repository/                          # CategoryRepository.java, ProductRepository.java, StockMovementRepository.java
 │       │   │   └── service/                             # ProductService, InventoryService, ImageStorageService
 │       │   └── resources/
-│       │       ├── application.yml
+│       │       ├── application.yaml
 │       │       └── db/migration/
 │       │           └── V1__init_product.sql             # Flyway: categories, products, stock_movements
 │       └── test/java/com/app/product/
-│           └── InventoryConcurrencyTest.java            # Concurrent stock reservation test (@Version)
+│           └── InventoryConcurrencyTest.java            # Concurrent atomic stock reservation test
 │
 ├── order-checkout-service/                              # Idempotent Checkout & Order Lifecycle (:8083)
 │   ├── build.gradle
-│   ├── Dockerfile
 │   └── src/
 │       ├── main/
 │       │   ├── java/com/app/order/
 │       │   │   ├── OrderCheckoutApplication.java        # @EnableFeignClients, @EnableScheduling
 │       │   │   ├── client/                              # InventoryClient.java, PaymentClient.java (OpenFeign + Resilience4j)
-│       │   │   ├── config/                              # RabbitMqConfig.java
+│       │   │   ├── config/                              # FeignConfig.java, RabbitMqConfig.java
 │       │   │   ├── controller/                          # OrderController.java
 │       │   │   ├── dto/                                 # CheckoutRequest, OrderResponse, OrderItemResponse
 │       │   │   ├── entity/                              # OrderEntity.java, OrderItemEntity.java
 │       │   │   ├── job/                                 # OrderExpirationJob.java (@Scheduled stale order cleanup)
-│       │   │   ├── messaging/                           # OrderPaymentListener.java (RabbitMQ consumer)
+│       │   │   ├── messaging/                       # OrderPaymentListener.java (RabbitMQ consumer + DLQ)
 │       │   │   ├── repository/                          # OrderRepository.java
-│       │   │   └── service/                             # OrderService.java, OrderServiceImpl.java
+│       │   │   └── service/                             # OrderService.java, OrderServiceImpl.java, OrderLifecycleService.java
 │       │   └── resources/
-│       │       ├── application.yml
+│       │       ├── application.yaml
 │       │       └── db/migration/
 │       │           └── V1__init_order.sql               # Flyway: orders, order_items
 │       └── test/java/com/app/order/
-│           └── OrderCheckoutServiceTest.java
+│           └── OrderServiceImplTest.java
 │
 └── payment-service/                                     # Midtrans Snap Integration & Webhook Handler (:8084)
     ├── build.gradle
-    ├── Dockerfile
     └── src/
         ├── main/
         │   ├── java/com/app/payment/
-        │   │   ├── PaymentApplication.java
+        │   │   ├── PaymentApplication.java              # @EnableScheduling
         │   │   ├── client/                              # MidtransClient.java (RestClient)
         │   │   ├── config/                              # MidtransProperties.java, RabbitMqConfig.java
         │   │   ├── controller/                          # PaymentController.java, InternalPaymentController.java
         │   │   ├── dto/                                 # CreatePaymentRequest, PaymentResponse, MidtransWebhookRequest
         │   │   ├── entity/                              # PaymentEntity.java
+        │   │   ├── job/                                 # PaymentEventRelayJob.java (@Scheduled outbox relay)
         │   │   ├── repository/                          # PaymentRepository.java
         │   │   └── service/                             # PaymentService.java, PaymentServiceImpl.java
         │   └── resources/
-        │       ├── application.yml
+        │       ├── application.yaml
         │       └── db/migration/
         │           └── V1__init_payment.sql             # Flyway: payments
         └── test/java/com/app/payment/
@@ -196,7 +197,7 @@ include(
 // build.gradle (root)
 plugins {
     id 'java'
-    id 'org.springframework.boot' version '3.4.2' apply false
+    id 'org.springframework.boot' version '4.2.0' apply false
     id 'io.spring.dependency-management' version '1.1.7' apply false
 }
 
@@ -205,7 +206,7 @@ subprojects {
     apply plugin: 'io.spring.dependency-management'
 
     group = 'com.app'
-    version = '1.0.0-SNAPSHOT'
+    version = '0.0.1-SNAPSHOT'
 
     java {
         toolchain {
@@ -219,8 +220,8 @@ subprojects {
 
     dependencyManagement {
         imports {
-            mavenBom "org.springframework.boot:spring-boot-dependencies:3.4.2"
-            mavenBom "org.springframework.cloud:spring-cloud-dependencies:2024.0.0"
+            mavenBom "org.springframework.boot:spring-boot-dependencies:4.2.0"
+            mavenBom "org.springframework.cloud:spring-cloud-dependencies:2026.0.0"
         }
     }
 
@@ -234,19 +235,21 @@ subprojects {
 
 ## 3. Logging & Distributed Tracing Best Practices
 
-- **Structured JSON Logging**: Enable Spring Boot 3.4's built-in structured logging in `application.yml`:
+- **Structured JSON Logging**: Enable Spring Boot's built-in structured logging in `application.yaml` (write JSON to `./logs/*.log` for Promtail while keeping console readable):
   ```yaml
   logging:
+    file:
+      name: ../logs/${spring.application.name}.log
     structured:
       format:
-        console: logstash
+        file: logstash
   ```
 - **Distributed Tracing**: Include `micrometer-tracing-bridge-brave` in every service so `traceId` and `spanId` propagate automatically across OpenFeign HTTP calls and RabbitMQ messages.
 - **MDC vs SLF4J Fluent API (Best Combination)**:
   - **MDC (`MDC.put`)**: Use for **request-scoped context** across multiple log lines (`traceId`, `spanId`, `userId` populated by a Filter/Interceptor, always cleared in `finally { MDC.clear(); }`).
   - **SLF4J 2.x Fluent API (`log.atInfo().addKeyValue("orderId", orderId).log("Order created")`)**: Use for **event-specific business fields** (`orderId`, `amount`, `status`). It avoids `MDC.remove()` boilerplate, is safe against context leaks on Virtual Threads, and outputs clean JSON fields.
 - **Strict Security Rule**: Never log raw passwords, JWT tokens, TOTP secrets, or Midtrans/Cloudflare secret keys.
-- **Centralized Log Aggregation**: All containers ship JSON logs to **Grafana + Loki + Promtail** in `docker-compose.yml`, filterable by `service_name` or `traceId`.
+- **Centralized Log Aggregation**: Host `bootRun` processes write JSON logs to `./logs/*.log`, and **Promtail** ships them to **Grafana + Loki** in `docker-compose.yaml`, filterable by `job="services"` or `traceId`.
 
 ---
 

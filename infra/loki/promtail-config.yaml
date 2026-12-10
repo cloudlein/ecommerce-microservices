@@ -31,3 +31,26 @@ scrape_configs:
           traceId:
           spanId:
           userId:
+
+  - job_name: services
+    static_configs:
+      - targets:
+          - localhost
+        labels:
+          job: services
+          __path__: /var/log/services/*.log
+    pipeline_stages:
+      - json:
+          expressions:
+            level: level
+            logger_name: logger_name
+            traceId: traceId
+            spanId: spanId
+            userId: userId
+      - labels:
+          level:
+      - structured_metadata:
+          logger_name:
+          traceId:
+          spanId:
+          userId:

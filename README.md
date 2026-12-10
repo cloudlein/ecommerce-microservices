@@ -14,7 +14,7 @@ A learning-focused **Spring Boot Microservices** e-commerce backend built as a *
   - **Cloudflare Turnstile** anti-bot verification on registration & login
 - **Product & Inventory Management**:
   - Category & Product CRUD with soft deletes, Redis caching, and product image upload to **Cloudflare R2 (S3)**
-  - Concurrent-safe stock reservation and release using **Optimistic Locking (`@Version`)** and stock movement audit logs
+  - Concurrent-safe, idempotent stock reservation (`UPDATE ... WHERE stock_qty >= :qty`) and `@Version` optimistic locking for admin edits, plus `stock_movements` audit logs
 - **Checkout & Payment Saga**:
   - Idempotent checkout (`X-Idempotency-Key`) orchestrating stock reservation and **Midtrans Snap (Sandbox)** payment creation via OpenFeign + Resilience4j
   - Idempotent webhook verification (SHA-512 `signature_key`) publishing `PaymentResultEvent` to **RabbitMQ** to confirm orders or release reserved stock
@@ -29,11 +29,11 @@ A learning-focused **Spring Boot Microservices** e-commerce backend built as a *
 
 | Layer | Technology |
 | :--- | :--- |
-| **Language & Framework** | Java 21 LTS, Spring Boot 3.4.x, Spring Cloud 2024.0.x |
-| **Build Tool** | Gradle Multi-Project (Groovy DSL) + Version Catalog |
-| **API Gateway & Discovery** | Spring Cloud Gateway, Netflix Eureka, OpenFeign, Resilience4j |
-| **Databases & Migrations** | PostgreSQL 16 (Database-per-Service), Flyway, Redis 7 |
-| **Messaging** | RabbitMQ 3 |
+| **Language & Framework** | Java 21 LTS, Spring Boot 4.2.x, Spring Cloud 2026.0.x |
+| **Build Tool** | Gradle 9.9.3 Multi-Project (Groovy DSL) |
+| **API Gateway & Discovery** | Spring Cloud Gateway (WebFlux), Netflix Eureka, OpenFeign, Resilience4j |
+| **Databases & Migrations** | PostgreSQL 17 (Database-per-Service), Flyway, Redis |
+| **Messaging** | RabbitMQ (Outbox Relay + DLQ) |
 | **Payment & Edge** | Midtrans Snap Sandbox, Cloudflare Turnstile, R2 & Tunnel |
 | **Logging & Tracing** | SLF4J Fluent API, Micrometer Tracing (Brave), Grafana Loki + Promtail |
 | **Containerization** | Docker & Docker Compose *(optional GraalVM Native Image on selected services)* |
@@ -66,18 +66,18 @@ A learning-focused **Spring Boot Microservices** e-commerce backend built as a *
 
 ## Quick Start (Planned Workflow)
 
-1. **Start Infrastructure & Services**:
-   ```bash
-   cp .env.example .env
-   docker compose up --build
+1. **Start Infrastructure (PostgreSQL, Redis, RabbitMQ, Loki, Promtail, Grafana)**:
+   ```powershell
+   cp env.example .env
+   docker compose up -d postgres redis rabbitmq loki promtail grafana
    ```
 2. **Build All Modules**:
-   ```bash
-   ./gradlew clean build
+   ```powershell
+   .\gradlew.bat clean build
    ```
-3. **Run a Single Service Locally**:
-   ```bash
-   ./gradlew :auth-user-service:bootRun
+3. **Run Services Locally (in startup order: `service-registry` -> business services -> `api-gateway`)**:
+   ```powershell
+   .\gradlew.bat :service-registry:bootRun
    ```
 4. **Access Dashboards**:
    - **API Gateway**: `http://localhost:8080`

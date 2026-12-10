@@ -2,6 +2,11 @@
 
 All public endpoints are routed through **API Gateway** (`http://localhost:8080`).
 
+> [!NOTE]
+> **Security Trust Model:**
+> - **Gateway** strips any client-supplied `X-User-Id`, `X-User-Roles`, and `X-Internal-Token` headers before routing, and blocks all `/internal/**` routes (`403 INTERNAL_ROUTE_BLOCKED`).
+> - **Internal endpoints (`/internal/**`)** require `X-Internal-Token` (validated by `InternalTokenFilter` in `common-lib`) so direct calls bypassing the Gateway are rejected.
+
 ---
 
 ## 1. Standard Response Formats (Industry Standard)
@@ -43,8 +48,8 @@ Used for all `2xx` responses (`200 OK`, `201 Created`). Includes `traceId` for i
 }
 ```
 
-### Error Response — RFC 9457 / RFC 7807 (`ProblemDetail` in Spring Boot 3)
-Spring Boot 3 natively supports **RFC 9457 Problem Details** (`application/problem+json`). Every `4xx` and `5xx` error returns a consistent, machine-readable structure without leaking stack traces:
+### Error Response — RFC 9457 / RFC 7807 (`ProblemDetail` in Spring Boot 4)
+Spring Boot 4 natively supports **RFC 9457 Problem Details** (`application/problem+json`). Every `4xx` and `5xx` error returns a consistent, machine-readable structure without leaking stack traces:
 
 - **Validation Error (`400 Bad Request`)**:
 ```json
@@ -111,8 +116,8 @@ Spring Boot 3 natively supports **RFC 9457 Problem Details** (`application/probl
 | `POST` | `/api/v1/products/{id}/image` | `ADMIN` | Upload/replace product image (`multipart/form-data`) to Cloudflare R2 (S3) |
 | `PATCH` | `/api/v1/products/{id}/stock` | `ADMIN` | Adjust stock (restock or manual correction) |
 | `DELETE` | `/api/v1/products/{id}` | `ADMIN` | Soft delete product (`deleted_at = NOW()`) |
-| `POST` | `/internal/inventory/reserve` | Internal (Feign) | Validate and reserve stock during checkout (`@Version`) |
-| `POST` | `/internal/inventory/release` | Internal (Feign/MQ) | Release reserved stock on order cancellation or payment expiry |
+| `POST` | `/internal/inventory/reserve` | Internal (Feign + `X-Internal-Token`) | Validate and reserve stock atomically during checkout (idempotent by `orderNumber`) |
+| `POST` | `/internal/inventory/release` | Internal (Feign + `X-Internal-Token`) | Release reserved stock on order cancellation or payment expiry (called only by `order-checkout-service`, idempotent by `orderNumber`) |
 
 ### C. `order-checkout-service` (`/api/v1/orders/**`)
 
@@ -127,7 +132,8 @@ Spring Boot 3 natively supports **RFC 9457 Problem Details** (`application/probl
 
 | Method | Endpoint | Auth / Role | Description |
 | :--- | :--- | :--- | :--- |
-| `POST` | `/internal/payments` | Internal (Feign) | Create Midtrans Snap transaction and persist payment record |
+| `POST` | `/internal/payments` | Internal (Feign + `X-Internal-Token`) | Create Midtrans Snap transaction and persist payment record (idempotent by `orderNumber`) |
+| `POST` | `/internal/payments/{orderNumber}/cancel` | Internal (Feign + `X-Internal-Token`) | Cancel a `PENDING` payment in DB and Midtrans (best-effort on order cancel) |
 | `POST` | `/api/v1/payments/webhook` | Public (Midtrans Signature) | Receive Midtrans webhook, verify SHA-512 `signature_key`, publish event to RabbitMQ |
 | `GET` | `/api/v1/payments/order/{orderNumber}` | Authenticated | Retrieve payment status for an order |
 
@@ -171,7 +177,7 @@ Daftar error code referensi untuk pembuatan custom exception (`BusinessException
 | `409` | `CATEGORY_ALREADY_EXISTS` | Category Already Exists | Category | Category `name` or `slug` already exists |
 | `409` | `PRODUCT_SKU_ALREADY_EXISTS` | Product SKU Already Exists | Product | Active product with the same `sku` already exists |
 | `409` | `INSUFFICIENT_STOCK` | Insufficient Stock | Inventory | Available `stock_qty` is less than the requested reservation quantity |
-| `409` | `STOCK_CONCURRENCY_CONFLICT` | Stock Concurrency Conflict | Inventory | Optimistic locking (`@Version`) retries (max 3) exhausted during concurrent stock reservation |
+| `409` | `STOCK_CONCURRENCY_CONFLICT` | Stock Concurrency Conflict | Inventory | Optimistic locking (`@Version`) conflict during concurrent admin product/stock updates |
 | `409` | `IDEMPOTENCY_CONFLICT` | Idempotency Key Conflict | Checkout | Concurrent checkout with the same `X-Idempotency-Key` is still in progress or request payload differs |
 | `409` | `ORDER_CANNOT_BE_CANCELLED` | Order Cannot Be Cancelled | Order | Only orders in `PENDING_PAYMENT` status can be cancelled |
 | `409` | `PAYMENT_ALREADY_EXISTS` | Payment Already Exists | Payment | A payment transaction has already been created for the given `orderNumber` |
@@ -180,6 +186,8 @@ Daftar error code referensi untuk pembuatan custom exception (`BusinessException
 | `429` | `RATE_LIMIT_EXCEEDED` | Too Many Requests | Gateway | Redis `RequestRateLimiter` threshold exceeded |
 | `500` | `INTERNAL_SERVER_ERROR` | Internal Server Error | General | Unexpected unhandled server error |
 | `502` | `CAPTCHA_VERIFICATION_FAILED` | CAPTCHA Verification Failed | Auth / Turnstile | Failed to communicate with Cloudflare Turnstile `siteverify` API |
+| `502` | `PAYMENT_PROVIDER_ERROR` | Payment Provider Error | Payment | Failed to create or cancel transaction with Midtrans Snap API |
+| `503` | `SERVICE_UNAVAILABLE` | Service Unavailable | Gateway / Feign | Downstream microservice or Redis blacklist check is temporarily unavailable |
 | `502` | `IMAGE_UPLOAD_FAILED` | Image Upload Failed | Product Image | Failed to upload or replace product image in Cloudflare R2 (S3) |
 | `502` | `INVENTORY_RESERVATION_FAILED` | Inventory Reservation Failed | Checkout | Failed to reserve stock via `product-inventory-service` |
 | `502` | `PAYMENT_GATEWAY_ERROR` | Payment Gateway Error | Payment | Midtrans Snap API returned an error or failed to create a transaction |

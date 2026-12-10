@@ -28,9 +28,12 @@ PostgreSQL conventions applied:
 ```
 
 **Redis Key Design (instead of a PostgreSQL `refresh_tokens` table):**
-- `refresh_token:{tokenHash}` → `userId` (String, TTL = 7 days; auto-expires in Redis)
-- `user_refresh:{userId}` → Set of active `tokenHash` values (for revoking all sessions on password change/disable)
+- `refresh_token:{tokenHash}` → `userId` (String, TTL = 7 days; auto-expires in Redis, rotated on use)
+- `user_refresh:{userId}` → Set of active `tokenHash` values (for revoking all sessions on password change/disable/role change)
 - `jwt_blacklist:{jti}` → `"revoked"` (String, TTL = remaining access token lifetime on logout)
+- `mfa_used:{jti}` → `"1"` (String, TTL = 5 min; makes `MFA_TEMP` token one-time-use)
+- `totp_fail:{userId}` → failure count (String, TTL = 5 min; brute-force lockout)
+- `totp_used:{userId}:{code}` → `"1"` (String, TTL = 90s; TOTP replay protection)
 
 ```sql
 -- auth-user-service/src/main/resources/db/migration/V1__init_auth.sql
@@ -53,13 +56,15 @@ CREATE TABLE users (
     deleted_at      TIMESTAMPTZ
 );
 
-CREATE UNIQUE INDEX uq_users_email_active ON users (email) WHERE deleted_at IS NULL;
+CREATE UNIQUE INDEX uq_users_email_active ON users (LOWER(email)) WHERE deleted_at IS NULL;
 
 CREATE TABLE user_roles (
     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role_id BIGINT NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, role_id)
 );
+
+CREATE INDEX idx_user_roles_role_id ON user_roles (role_id);
 
 INSERT INTO roles (name) VALUES ('ROLE_CUSTOMER'), ('ROLE_ADMIN');
 ```
@@ -96,7 +101,7 @@ CREATE TABLE categories (
 
 CREATE TABLE products (
     id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    category_id BIGINT NOT NULL REFERENCES categories(id),
+    category_id BIGINT NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
     sku         TEXT NOT NULL,
     name        TEXT NOT NULL,
     description TEXT,
@@ -104,7 +109,7 @@ CREATE TABLE products (
     stock_qty   INTEGER NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
     image_url   TEXT,           -- Public CDN/R2 URL for product image
     image_key   TEXT,           -- S3/R2 object key for replacing/deleting old image
-    version     BIGINT NOT NULL DEFAULT 0, -- Optimistic locking (@Version)
+    version     BIGINT NOT NULL DEFAULT 0, -- Optimistic locking (@Version) for admin updates
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     deleted_at  TIMESTAMPTZ
@@ -115,14 +120,18 @@ CREATE INDEX idx_products_category_active ON products (category_id) WHERE delete
 
 CREATE TABLE stock_movements (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    product_id    BIGINT NOT NULL REFERENCES products(id),
-    change_qty    INTEGER NOT NULL, -- negative for reserve, positive for restock/release
-    movement_type TEXT NOT NULL,    -- 'RESTOCK', 'RESERVE', 'RELEASE', 'ADJUSTMENT'
+    product_id    BIGINT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+    change_qty    INTEGER NOT NULL CHECK (change_qty <> 0), -- negative for reserve, positive for restock/release
+    movement_type TEXT NOT NULL CHECK (movement_type IN ('RESTOCK', 'RESERVE', 'RELEASE', 'ADJUSTMENT')),
     reference_id  TEXT,             -- orderNumber when linked to checkout
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_stock_movements_product_id ON stock_movements (product_id, created_at DESC);
+
+-- Idempotency: one RESERVE and one RELEASE per (order, product). RESTOCK/ADJUSTMENT have no reference_id.
+CREATE UNIQUE INDEX uq_stock_movements_ref ON stock_movements (reference_id, product_id, movement_type)
+    WHERE reference_id IS NOT NULL;
 ```
 
 ---
@@ -151,14 +160,17 @@ CREATE TABLE orders (
     user_id         BIGINT NOT NULL, -- Logical reference to auth_db.users.id
     idempotency_key TEXT NOT NULL UNIQUE,
     total_amount    NUMERIC(15,2) NOT NULL CHECK (total_amount >= 0),
-    status          TEXT NOT NULL,   -- 'PENDING_PAYMENT', 'PAID', 'CANCELLED', 'EXPIRED'
+    request_hash    TEXT NOT NULL,   -- SHA-256 of userId + items; detects same key with a different payload
+    status          TEXT NOT NULL CHECK (status IN ('CREATING', 'PENDING_PAYMENT', 'PAID', 'CANCELLED', 'EXPIRED')),
     payment_url     TEXT,
+    expires_at      TIMESTAMPTZ NOT NULL, -- unpaid orders are expired by OrderExpirationJob
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_orders_user_created ON orders (user_id, created_at DESC);
 CREATE INDEX idx_orders_status ON orders (status, created_at);
+CREATE INDEX idx_orders_expiry ON orders (expires_at) WHERE status IN ('CREATING', 'PENDING_PAYMENT');
 
 CREATE TABLE order_items (
     id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -188,12 +200,15 @@ CREATE TABLE payments (
     external_tx_id      TEXT,
     snap_token          TEXT,
     payment_url         TEXT,
-    status              TEXT NOT NULL, -- 'PENDING', 'SETTLEMENT', 'EXPIRED', 'FAILED'
-    raw_webhook_payload JSONB,
+    status              TEXT NOT NULL CHECK (status IN ('PENDING', 'PAID', 'FAILED', 'EXPIRED')),
+    event_published     BOOLEAN NOT NULL DEFAULT FALSE, -- PaymentResultEvent sent to RabbitMQ? (retry job re-sends if false)
+    raw_webhook_payload JSONB CHECK (raw_webhook_payload IS NULL OR jsonb_typeof(raw_webhook_payload) = 'object'),
     paid_at             TIMESTAMPTZ,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_payments_status ON payments (status, created_at);
+CREATE INDEX idx_payments_user_id ON payments (user_id);
+CREATE INDEX idx_payments_unpublished ON payments (created_at) WHERE event_published = FALSE AND status <> 'PENDING';
 ```
